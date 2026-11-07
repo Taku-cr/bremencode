@@ -270,7 +270,7 @@
       <div class="row g-4">
         <div class="col-md-5">
           <div class="card-stat">
-            <h6 class="fw-bold mb-3"><i class="fa-solid fa-camera me-2"></i>レシート画像</h6>
+            <h6 class="fw-bold mb-3"><i class="fa-solid fa-camera me-2"></i>レシート画像・PDF</h6>
             <div id="line-receipts-panel" class="mb-3 d-none">
               <div class="small fw-bold mb-2"><i class="fa-brands fa-line me-1"></i>LINEから届いた画像</div>
               <div id="line-receipts-list" class="d-flex gap-2 flex-wrap"></div>
@@ -280,11 +280,11 @@
                 <div class="upload-slot" id="upload-slot-0" onclick="document.getElementById('file-input-0').click()">
                   <div id="upload-ph-0">
                     <i class="fa-solid fa-cloud-arrow-up fa-2x text-muted d-block mb-1"></i>
-                    <div class="text-muted small">画像 1</div>
+                    <div class="text-muted small">画像・PDF 1</div>
                   </div>
                   <img id="preview-img-0" class="img-fluid rounded d-none" alt="">
                 </div>
-                <input type="file" id="file-input-0" class="d-none" accept="image/*">
+                <input type="file" id="file-input-0" class="d-none" accept="image/*,application/pdf,.pdf">
                 <button class="btn btn-outline-secondary btn-sm w-100 mt-1" onclick="clearSlot(0)">
                   <i class="fa-solid fa-xmark me-1"></i>クリア
                 </button>
@@ -293,11 +293,11 @@
                 <div class="upload-slot" id="upload-slot-1" onclick="document.getElementById('file-input-1').click()">
                   <div id="upload-ph-1">
                     <i class="fa-solid fa-cloud-arrow-up fa-2x text-muted d-block mb-1"></i>
-                    <div class="text-muted small">画像 2（任意）</div>
+                    <div class="text-muted small">画像・PDF 2（任意）</div>
                   </div>
                   <img id="preview-img-1" class="img-fluid rounded d-none" alt="">
                 </div>
-                <input type="file" id="file-input-1" class="d-none" accept="image/*">
+                <input type="file" id="file-input-1" class="d-none" accept="image/*,application/pdf,.pdf">
                 <button class="btn btn-outline-secondary btn-sm w-100 mt-1" onclick="clearSlot(1)">
                   <i class="fa-solid fa-xmark me-1"></i>クリア
                 </button>

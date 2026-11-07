@@ -375,10 +375,38 @@ const uploadPhDefaults = [0, 1].map(idx => document.getElementById(`upload-ph-${
   });
 });
 
+function isPdfFile(file) {
+  return file.type === "application/pdf" || /\.pdf$/i.test(file.name || "");
+}
+
+// PDFは拡張子で「PDF」と判定する場所（取引詳細の表示など）があるため、保存先の名前は必ず.pdfで終わらせる
+function receiptStoragePath(file) {
+  let name = file.name;
+  if (isPdfFile(file) && !/\.pdf$/i.test(name)) name += ".pdf";
+  return `receipts/${currentUser.uid}/${Date.now()}_${name}`;
+}
+
+// ブラウザによってはPDFのファイルの種類が空で届くため、PDFのときは明示して保存する
+// （種類が空だとAI解析側でPDFとして読めなくなる）
+function receiptUploadMetadata(file) {
+  return isPdfFile(file) ? { contentType: "application/pdf" } : undefined;
+}
+
 function handleFile(file, idx) {
-  if (!file.type.startsWith("image/")) { showToast("画像ファイルを選択してください", "danger"); return; }
-  if (file.size > 10 * 1024 * 1024)   { showToast("10MB 以下の画像を選択してください", "danger"); return; }
+  const pdf = isPdfFile(file);
+  if (!pdf && !file.type.startsWith("image/")) { showToast("画像またはPDFのファイルを選択してください", "danger"); return; }
+  if (file.size > 10 * 1024 * 1024)            { showToast("10MB 以下のファイルを選択してください", "danger"); return; }
   receiptFiles[idx] = file;
+  receiptRemote[idx] = null;
+  if (pdf) {
+    // PDFは画像のように縮小表示できないので、PDFのマークとファイル名を出す
+    document.getElementById(`preview-img-${idx}`).classList.add("d-none");
+    const ph = document.getElementById(`upload-ph-${idx}`);
+    ph.innerHTML = `<i class="fa-solid fa-file-pdf fa-2x text-danger d-block mb-1"></i><div class="small text-break">${esc(file.name)}</div>`;
+    ph.classList.remove("d-none");
+    document.getElementById("btn-analyze").disabled = false;
+    return;
+  }
   const reader = new FileReader();
   reader.onload = e => {
     const img = document.getElementById(`preview-img-${idx}`);
@@ -501,9 +529,9 @@ document.getElementById("btn-analyze").addEventListener("click", async () => {
     const storagePaths = [];
     for (const i of slots) {
       if (receiptFiles[i]) {
-        const path = `receipts/${currentUser.uid}/${Date.now()}_${receiptFiles[i].name}`;
+        const path = receiptStoragePath(receiptFiles[i]);
         const ref  = storage.ref(path);
-        await ref.put(receiptFiles[i]);
+        await ref.put(receiptFiles[i], receiptUploadMetadata(receiptFiles[i]));
         imageUrls.push(await ref.getDownloadURL());
         storagePaths.push(path);
       } else {
@@ -824,9 +852,9 @@ document.getElementById("receipt-form").addEventListener("submit", async e => {
     const firstIdx = [0, 1].find(i => receiptFiles[i] || receiptRemote[i]);
     if (firstIdx !== undefined) {
       if (receiptFiles[firstIdx]) {
-        storagePath = `receipts/${currentUser.uid}/${Date.now()}_${receiptFiles[firstIdx].name}`;
+        storagePath = receiptStoragePath(receiptFiles[firstIdx]);
         const ref   = storage.ref(storagePath);
-        await ref.put(receiptFiles[firstIdx]);
+        await ref.put(receiptFiles[firstIdx], receiptUploadMetadata(receiptFiles[firstIdx]));
         imageUrl = await ref.getDownloadURL();
       } else {
         storagePath = receiptRemote[firstIdx].storagePath;
