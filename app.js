@@ -940,30 +940,39 @@ async function loadTransactions() {
 
 document.getElementById("btn-filter").addEventListener("click", applyFilters);
 document.getElementById("filter-month").addEventListener("change", updateFilterMonthRangeLabel);
+document.getElementById("filter-month-to").addEventListener("change", updateFilterMonthRangeLabel);
 
-// 選択中の月フィルタが、実際にどの日付範囲（21日〜翌20日）を指すかを表示する
+// 選択中の月フィルタ（開始月〜終了月）が、実際にどの日付範囲（21日〜翌20日）を指すかを表示する。
+// 終了月を空にすると、開始月の1か月分。
+function filterDateRange() {
+  const from = document.getElementById("filter-month").value;
+  const to   = document.getElementById("filter-month-to").value || from;
+  if (!from) return null;
+  return { startStr: periodRangeForMonth(from).startStr, endStr: periodRangeForMonth(to).endStr, invalid: to < from };
+}
+
 function updateFilterMonthRangeLabel() {
-  const month = document.getElementById("filter-month").value;
-  const el    = document.getElementById("filter-month-range");
-  if (!month) { el.textContent = ""; return; }
-  const { startStr, endStr } = periodRangeForMonth(month);
-  el.textContent = `${startStr} 〜 ${endStr}`;
+  const el = document.getElementById("filter-month-range");
+  const r  = filterDateRange();
+  if (!r) { el.textContent = ""; return; }
+  el.textContent = r.invalid ? "終了月は開始月と同じか、それより後の月を選んでください" : `${r.startStr} 〜 ${r.endStr}`;
+  el.classList.toggle("text-danger", r.invalid);
 }
 
 async function applyFilters() {
-  const month   = document.getElementById("filter-month").value;
   const cat     = document.getElementById("filter-category").value;
   const keyword = document.getElementById("filter-keyword").value.toLowerCase();
+  const range   = filterDateRange();
+  if (range?.invalid) { showToast("終了月は開始月と同じか、それより後の月を選んでください", "warning"); return; }
 
   try {
     let q = db.collection("transactions")
       .where("userId", "==", currentUser.uid)
       .orderBy("receiptDate", "desc");
 
-    if (month) {
-      const { startStr, endStr } = periodRangeForMonth(month);
-      q = q.where("receiptDate", ">=", startStr)
-           .where("receiptDate", "<=", endStr);
+    if (range) {
+      q = q.where("receiptDate", ">=", range.startStr)
+           .where("receiptDate", "<=", range.endStr);
     }
     if (cat) q = q.where("category", "==", cat);
 
