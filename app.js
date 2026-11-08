@@ -1605,14 +1605,36 @@ function periodRangeForMonth(ym) {
   return { startStr: toLocalStr(start), endStr: toLocalStr(end) };
 }
 
-// 現金出納帳シートの末尾に「113,500円との差額」照合行を1行追加する（5列想定）
-function appendCashCheckRow(ws, thin, diff) {
-  const row = ws.addRow(["", "照合（113,500円との差額）", "", "", diff]);
-  ws.getCell(row.number, 2).font = { bold: true };
-  ws.getCell(row.number, 5).font = { bold: true, color: { argb: diff === 0 ? "FF2E7D32" : "FFC62828" } };
-  for (let c = 1; c <= 5; c++) {
-    ws.getCell(row.number, c).border = { top: thin, bottom: thin, left: thin, right: thin };
+// 現金出納帳の書式（bremen現金出納帳2026年.xlsmの月シート「7月分」の1〜42行×A〜F列の各セルから書き出したもの）。
+// palette: n=フォント z=文字サイズ b=太字 f=表示形式 bd=罫線（上下左右の順、1=細線） al=配置[横,縦,折り返し]
+// classes: 行ごとの「列→palette番号」の並び / rowClass: 1〜42行目がどのclassか
+const CASH_TPL = {
+  palette: [{"n":"ＭＳ Ｐゴシック","z":11},{"n":"ＭＳ Ｐゴシック","z":16,"al":["right","",0]},{"n":"ＭＳ Ｐゴシック","z":16},{"n":"ＭＳ Ｐゴシック","z":11,"f":"#,##0 ;[Red](#,##0)","al":["right","",0]},{"n":"ＭＳ Ｐゴシック","z":11,"bd":"0100","al":["center","",0]},{"n":"ＭＳ Ｐゴシック","z":11,"al":["right","",0]},{"n":"ＭＳ Ｐゴシック","z":11,"al":["left","",0]},{"n":"ＭＳ Ｐゴシック","z":11,"bd":"1000","al":["center","",0]},{"n":"ＭＳ Ｐゴシック","z":11,"f":"#,##0 ;[Red](#,##0)"},{"n":"ＭＳ Ｐゴシック","z":11,"al":["center","",0]},{"n":"ＭＳ Ｐゴシック","z":11,"bd":"1111","al":["distributed","middle",0]},{"n":"ＭＳ Ｐゴシック","z":11,"f":"#,##0 ;[Red](#,##0)","bd":"1111","al":["distributed","middle",0]},{"n":"ＭＳ Ｐゴシック","z":11,"bd":"1111"},{"n":"ＭＳ Ｐゴシック","z":11,"f":"#,##0 ;[Red](#,##0)","bd":"1111"},{"n":"ＭＳ Ｐゴシック","z":11,"f":"yyyy\"年\"m\"月\"d\"日\"","bd":"1111"}],
+  classes: [[0,1,2,3,4,4],[0,5,6,5,7,7],[0,5,6,8,8,8],[0,0,0,8,8,8],[9,10,10,11,11,11],[0,12,12,13,13,13],[0,14,12,13,13,13],[0,12,10,13,13,13]],
+  rowClass: [0,1,2,3,4,5,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,7]
+};
+
+function applyCashTplStyle(cell, row, col) {
+  const s = CASH_TPL.palette[CASH_TPL.classes[CASH_TPL.rowClass[row - 1]][col - 1]];
+  cell.font = { name: s.n, size: s.z, bold: !!s.b, family: 3, charset: 128 };
+  if (s.f) cell.numFmt = s.f;
+  if (s.bd) {
+    const side = i => (s.bd[i] === "1" ? { style: "thin", color: { argb: "FF000000" } } : undefined);
+    cell.border = { top: side(0), bottom: side(1), left: side(2), right: side(3) };
   }
+  if (s.al) cell.alignment = { horizontal: s.al[0] || undefined, vertical: s.al[1] || undefined, wrapText: !!s.al[2] };
+}
+
+// 期間の最終シートの印刷範囲（A1:F42）の下に、「113,500円との差額」の照合行を付ける
+function appendCashCheckRow(ws, diff) {
+  const font = { name: "ＭＳ Ｐゴシック", size: 11, bold: true, family: 3, charset: 128 };
+  ws.getCell("C44").value = "照合（113,500円との差額）";
+  ws.getCell("C44").font = font;
+  ws.getCell("F44").value = diff;
+  ws.getCell("F44").numFmt = "#,##0 ;[Red](#,##0)";
+  ws.getCell("F44").font = { ...font, color: { argb: diff === 0 ? "FF2E7D32" : "FFC62828" } };
+  const thin = { style: "thin", color: { argb: "FF000000" } };
+  ["C44", "D44", "E44", "F44"].forEach(a => { ws.getCell(a).border = { top: thin, bottom: thin, left: thin, right: thin }; });
 }
 
 // 売上Excelの書式（Bremencote売上テンプレート.xlsxの1〜35行×A〜Z列の各セルから書き出したもの）。
@@ -1855,8 +1877,9 @@ async function exportToCashExcel() {
   // 1日分のレジャー行（売上・クレジット/電子マネー・出金各行・京信への入金）を組み立てる
   const buildRowsForDate = ds => {
     const txs   = byDate[ds] || [];
-    const d     = new Date(ds + "T00:00:00");
-    const label = `${d.getFullYear()}年${d.getMonth()+1}月${d.getDate()}日`;
+    const [yy, mm, dd] = ds.split("-").map(Number);
+    // 月日はExcelの日付として入れる（表示は「2026年7月21日」の形式）
+    const label = new Date(Date.UTC(yy, mm - 1, dd));
     const out   = [];
     txs.forEach(tx => {
       // 合計(１)＝各種売上（明細の合計）－値引き
@@ -1883,52 +1906,81 @@ async function exportToCashExcel() {
     return out;
   };
 
-  const ROWS_PER_SHEET = 35; // row3=ヘッダー, row4=先月繰越, row5-39=データ, row40=合計
+  const ROWS_PER_SHEET = 35; // 出納帳の月シートは7〜41行の35行が明細。6行目が前月繰越、42行目が合計
   const CASH_FLOAT = 113500;
-  const wb   = new ExcelJS.Workbook();
-  const thin = { style: "thin" };
+  const wb = new ExcelJS.Workbook();
 
-  const buildSheet = (name, startBal, sheetRows) => {
-    const ws = wb.addWorksheet(name);
-    ws.columns = [
-      { width: 14 }, { width: 22 }, { width: 14 }, { width: 14 }, { width: 14 },
-    ];
-    ws.addRow(["出納帳", "", "", "営業所名", "bremen"]);
-    ws.addRow([]);
-    ws.addRow(["月日", "摘要", "入金", "出金", "残高"]);
-    ws.addRow(["", "先月繰越", "", "", startBal]);
+  // 出納帳（bremen現金出納帳2026年.xlsmの月シート）と同じ並び・書式・印刷設定でシートを作る。
+  //   prevName: 前のシート名（あれば前月繰越をその合計行の残高への参照にする。無ければ数値）
+  //   period:   このシートの期間（日付の入力規則に使う）
+  const buildSheet = (name, prevName, startBal, sheetRows, period) => {
+    const ws = wb.addWorksheet(name, { views: [{ zoomScale: 110, zoomScaleNormal: 110 }] });
+    ws.properties.defaultRowHeight = 13;
+    [1.453125, 15.36328125, 35.08984375, 14.26953125, 14.26953125, 14.26953125].forEach((w, i) => { ws.getColumn(i + 1).width = w; });
 
+    ws.getCell("B1").value = "現金";
+    ws.getCell("C1").value = "出納帳";
+    ws.getCell("D1").value = "営業所名";
+    ws.mergeCells("E1:F1");
+    ws.getCell("E1").value = "bremen";
+    ws.mergeCells("E2:F2");
+    ["月日", "摘要", "入金", "出金", "残高"].forEach((h, i) => { ws.getCell(5, i + 2).value = h; });
+    ws.getCell("C6").value = "前月繰越";
+    ws.getCell("F6").value = prevName ? { formula: `'${prevName}'!F42`, result: startBal } : startBal;
+
+    // 残高は式（直前の残高＋入金−出金）にしておき、後から手で直しても追従するようにする
     let balance = startBal, totalIncome = 0, totalExpense = 0;
-    sheetRows.forEach(row => {
-      balance      += row.delta;
-      totalIncome  += row.incomeAmt;
-      totalExpense += row.expenseAmt;
-      ws.addRow([row.label, row.desc, row.incomeAmt || "", row.expenseAmt || "", balance]);
-    });
+    for (let i = 0; i < ROWS_PER_SHEET; i++) {
+      const r = 7 + i, row = sheetRows[i];
+      if (row) {
+        balance += row.delta; totalIncome += row.incomeAmt; totalExpense += row.expenseAmt;
+        ws.getCell(r, 2).value = row.label;
+        ws.getCell(r, 3).value = row.desc;
+        if (row.incomeAmt)  ws.getCell(r, 4).value = row.incomeAmt;
+        if (row.expenseAmt) ws.getCell(r, 5).value = row.expenseAmt;
+      }
+      ws.getCell(r, 6).value = { formula: `IF(B${r}="","",F${r - 1}+D${r}-E${r})`, result: row ? balance : "" };
+    }
+    ws.getCell("C42").value = "合計";
+    ws.getCell("D42").value = { formula: "SUM(D7:D41)", result: totalIncome };
+    ws.getCell("E42").value = { formula: "SUM(E7:E41)", result: totalExpense };
+    ws.getCell("F42").value = { formula: "SUM(F6,D42,-E42)", result: balance };
 
-    while (ws.rowCount < 39) ws.addRow([]);
-    ws.addRow(["", "合　計", totalIncome || "", totalExpense || "", balance || ""]);
+    for (let r = 1; r <= 42; r++) for (let c = 1; c <= 6; c++) applyCashTplStyle(ws.getCell(r, c), r, c);
+    ws.getRow(1).height = 19; ws.getRow(2).height = 22.9; ws.getRow(3).height = 21;
+    for (let r = 7; r <= 42; r++) ws.getRow(r).height = 19.9;
 
-    for (let r = 3; r <= 40; r++) {
-      for (let c = 1; c <= 5; c++) {
-        ws.getCell(r, c).border = { top: thin, bottom: thin, left: thin, right: thin };
+    // 日付の入力規則（この期間の日付だけ）と、印刷の設定（A4縦・A1:F42・1〜5行目を毎ページ・左上にシート名）
+    if (period) {
+      for (let r = 7; r <= 41; r++) {
+        ws.getCell(r, 2).dataValidation = {
+          type: "date", operator: "between", allowBlank: true, showErrorMessage: true,
+          errorTitle: "入力エラー", error: "入力した日付は間違いです！",
+          formulae: [new Date(Date.UTC(period.start.getFullYear(), period.start.getMonth(), period.start.getDate())),
+                     new Date(Date.UTC(period.end.getFullYear(),   period.end.getMonth(),   period.end.getDate()))],
+        };
       }
     }
+    ws.pageSetup = {
+      paperSize: 9, orientation: "portrait", scale: 100, fitToPage: false,
+      margins: { left: 0.61, right: 0.23, top: 0.53, bottom: 0.47, header: 0.21, footer: 0.2 },
+      printArea: "A1:F42", printTitlesRow: "1:5",
+    };
+    ws.headerFooter = { oddHeader: "&L&14&A" };
     return { balance, ws };
   };
 
-  // 期間（21日〜翌20日）ごとにシートを分け、残高は期間をまたいで通しで繰り越す。
-  // 各期間の最終シートに、その期間末時点で113,500円と一致するかの照合行を付ける。
+  // 期間（前月21日〜当月20日）ごとに「N月分」のシートを作り、35行を超える分は「N月分 (2)」「(3)」…に続ける。
+  // 残高は期間をまたいで通しで繰り越し、各期間の最終シートに、期間末に113,500円と一致するかの照合行を付ける。
   const periods = getBillingPeriods(Object.keys(byDate).filter(Boolean));
-  let carryBal = CASH_FLOAT;
-  const results = [];
+  let carryBal = CASH_FLOAT, prevName = null;
+  const results = [], usedBases = new Set();
 
   if (!periods.length) {
-    const { ws } = buildSheet("現金出納帳", carryBal, []);
-    appendCashCheckRow(ws, thin, 0);
-    results.push({ sheetName: "現金出納帳", diff: 0 });
+    buildSheet("現金出納帳", null, carryBal, [], null);
   } else {
-    periods.forEach(({ start, end, sheetName }) => {
+    periods.forEach(period => {
+      const { start, end } = period;
       const periodRows = [];
       const cur = new Date(start);
       while (cur <= end) {
@@ -1937,17 +1989,23 @@ async function exportToCashExcel() {
       }
       if (!periodRows.length) return; // データが無い期間はシートを作らない
 
+      // 例: 7/21〜8/20 → 「8月分」。12か月を超えて同じ月が重なる場合だけ年を付けて区別する
+      let base = `${end.getMonth() + 1}月分`;
+      if (usedBases.has(base)) base = `${end.getFullYear()}年${base}`;
+      usedBases.add(base);
+
       let pageNum = 1, lastWs = null, pageBal = carryBal;
       for (let i = 0; i < periodRows.length; i += ROWS_PER_SHEET) {
-        const name = pageNum === 1 ? sheetName : `${sheetName}-${pageNum}`;
-        ({ balance: pageBal, ws: lastWs } = buildSheet(name, pageBal, periodRows.slice(i, i + ROWS_PER_SHEET)));
+        const name = pageNum === 1 ? base : `${base} (${pageNum})`;
+        ({ balance: pageBal, ws: lastWs } = buildSheet(name, prevName, pageBal, periodRows.slice(i, i + ROWS_PER_SHEET), period));
+        prevName = name;
         pageNum++;
       }
       carryBal = pageBal;
 
       const diff = carryBal - CASH_FLOAT;
-      appendCashCheckRow(lastWs, thin, diff);
-      results.push({ sheetName, diff });
+      appendCashCheckRow(lastWs, diff);
+      results.push({ sheetName: base, diff });
     });
   }
 
