@@ -927,6 +927,231 @@ document.getElementById("btn-clear-form").addEventListener("click", clearForm);
 document.getElementById("f-date").value = new Date().toISOString().split("T")[0];
 
 // ============================================================
+// まとめて取り込み（出金がない日）
+// ============================================================
+// 複数のレシートを順に読み取り、出金がなく内容に問題がないものだけを一度に登録する。
+// 出金がある日（内訳の入力が必要）や、読み取りに不安があるものは「個別に入力」に回す。
+let bulkRows = [];
+let bulkBusy = false;
+
+// 解析結果から、レシート追加フォームの保存と同じ形の取引データを作り、自動登録できない理由を挙げる
+function buildBulkRow(analysis) {
+  const p        = analysis.payment || {};
+  const category = analysis.category || "bremen";
+  const isBremen = category === "bremen";
+  const reasons  = [];
+  let unreadName = false;
+
+  const items = (analysis.items || []).map(it => {
+    const item = { ...it, quantity: Number(it.quantity) || 0, subtotal: Math.round(it.subtotal || it.unitPrice || 0) };
+    if (isBremen) {
+      const name = matchBremenName(it.name);
+      if (!name) unreadName = true;
+      item.name = name || "";
+    }
+    return item;
+  });
+
+  const total      = items.reduce((s, it) => s + it.subtotal, 0);
+  const discount   = Number(p.discount) || 0;
+  const finalTotal = total - discount;
+  const txCount    = Number(p.txCount) || 0;
+  const cashSales  = Number(p.cashSales) || 0;
+  const cumSales   = Number(p.cumulativeSales) || 0;
+  const cashIn     = Number(p.cashIn) || 0;
+  const cashOut    = Number(p.cashOut) || 0;
+  const yen        = n => "¥" + n.toLocaleString();
+
+  if (cashOut > 0)                         reasons.push(`出金あり（${yen(cashOut)}）`);
+  if (!items.length)                       reasons.push("明細が読み取れません");
+  if (unreadName)                          reasons.push("品名が読み取れない明細があります");
+  if (items.some(it => it.subtotal <= 0))  reasons.push("金額が0の明細があります");
+  if (items.length && Math.abs(cashSales + cumSales - finalTotal) > 1) {
+    reasons.push(`売上が合いません（明細 ${yen(finalTotal)} ／ 現金＋信計 ${yen(cashSales + cumSales)}）`);
+  }
+  if (p.cashBalance != null && Math.abs(cashSales + cashIn - cashOut - Number(p.cashBalance)) > 1) {
+    reasons.push("理論在高が合いません");
+  }
+  if (/売上点検/.test(analysis.ocrRawText || "")) reasons.push("「売上点検」（途中確認）のレシートです");
+
+  const data = {
+    store:    { name: analysis.store?.name || "", address: "", phone: "" },
+    items,
+    income:   cashIn  ? [{ name: "入金", amount: cashIn }]  : [],
+    expenses: cashOut ? [{ name: "出金", amount: cashOut }] : [],
+    payment: {
+      total, discount,
+      totalQty:          items.reduce((s, it) => s + it.quantity, 0),
+      txCount,
+      customerUnitPrice: txCount > 0 ? Math.round(finalTotal / txCount) : null,
+      cumulativeSales:   cumSales || null,
+      cashSales:         cashSales || null,
+      total2:            (cumSales + cashSales) || null,
+      cashBalance:       p.cashBalance ?? null,
+    },
+    category,
+  };
+  return { data, reasons, finalTotal };
+}
+
+// 同じ日付・同じ店の取引がすでにあるか（二重登録を防ぐ）
+async function isAlreadyRegistered(date, category) {
+  const snap = await db.collection("transactions")
+    .where("userId", "==", currentUser.uid)
+    .where("receiptDate", "==", date)
+    .get();
+  return snap.docs.some(d => (d.data().category === "cote_a_cote") === (category === "cote_a_cote"));
+}
+
+// 日付の重複は、画面で日付を直すたびに判定し直す
+async function refreshBulkDuplicates() {
+  const seen = new Set();
+  for (const row of bulkRows) {
+    if (!row.data || row.status === "saved" || row.status === "opened") continue;
+    const key = `${row.date}|${row.data.category}`;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(row.date))                row.dupReason = "日付を入力してください";
+    else if (await isAlreadyRegistered(row.date, row.data.category)) row.dupReason = "同じ日付がすでに登録されています";
+    else if (seen.has(key))                                   row.dupReason = "選んだファイルの中に同じ日付があります";
+    else                                                      row.dupReason = "";
+    seen.add(key);
+    row.status = row.reasons.length || row.dupReason ? "review" : "ok";
+  }
+}
+
+function renderBulkList() {
+  const list = document.getElementById("bulk-list");
+  const label = {
+    waiting:   '<span class="badge bg-secondary">待ち</span>',
+    analyzing: '<span class="badge bg-info">読み取り中…</span>',
+    ok:        '<span class="badge bg-success">登録できます</span>',
+    review:    '<span class="badge bg-warning text-dark">要確認</span>',
+    saved:     '<span class="badge bg-primary">登録しました</span>',
+    opened:    '<span class="badge bg-secondary">個別入力に移しました</span>',
+    error:     '<span class="badge bg-danger">読み取り失敗</span>',
+  };
+  list.innerHTML = bulkRows.length ? `
+    <div class="table-responsive mt-3">
+      <table class="table table-sm align-middle mb-0">
+        <thead><tr><th>ファイル</th><th style="min-width:150px">日付</th><th class="text-end">売上</th><th>状態</th><th></th></tr></thead>
+        <tbody>${bulkRows.map((row, i) => `
+          <tr data-bulk="${i}">
+            <td class="small text-break">${esc(row.file.name)}</td>
+            <td>${row.data ? `<input type="date" class="form-control form-control-sm bulk-date" value="${esc(row.date)}"
+                  ${bulkBusy || row.status === "saved" || row.status === "opened" ? "disabled" : ""} onchange="changeBulkDate(${i}, this.value)">` : "--"}</td>
+            <td class="text-end">${row.data ? fmtCurrency(row.finalTotal) : "--"}</td>
+            <td>${label[row.status]}
+              ${row.status === "review" ? `<div class="small text-danger">${esc([...row.reasons, row.dupReason].filter(Boolean).join("／"))}</div>` : ""}</td>
+            <td class="text-end">${row.status === "review" && !bulkBusy
+              ? `<button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" onclick="openBulkRow(${i})">個別に入力</button>` : ""}</td>
+          </tr>`).join("")}
+        </tbody>
+      </table>
+    </div>` : "";
+
+  const okCount = bulkRows.filter(r => r.status === "ok").length;
+  const btn = document.getElementById("btn-bulk-save");
+  btn.classList.toggle("d-none", !okCount);
+  btn.disabled = bulkBusy;
+  btn.textContent = `出金のない ${okCount}件をまとめて登録`;
+  document.getElementById("bulk-input").disabled = bulkBusy;
+}
+
+async function changeBulkDate(i, value) {
+  bulkRows[i].date = value;
+  await refreshBulkDuplicates();
+  renderBulkList();
+}
+
+document.getElementById("bulk-input").addEventListener("change", async e => {
+  const files = Array.from(e.target.files || []);
+  e.target.value = "";
+  if (!files.length || bulkBusy) return;
+
+  bulkBusy = true;
+  bulkRows = files.map(file => ({ file, status: "waiting", reasons: [], dupReason: "" }));
+  renderBulkList();
+
+  const analyze = functions.httpsCallable("analyzeReceipt");
+  for (const row of bulkRows) {
+    row.status = "analyzing";
+    renderBulkList();
+    try {
+      if (!isPdfFile(row.file) && !row.file.type.startsWith("image/")) throw new Error("画像またはPDFではありません");
+      if (row.file.size > 10 * 1024 * 1024) throw new Error("10MBを超えています");
+      row.storagePath = receiptStoragePath(row.file);
+      const ref = storage.ref(row.storagePath);
+      await ref.put(row.file, receiptUploadMetadata(row.file));
+      row.imageUrl = await ref.getDownloadURL();
+      const result = await analyze({ imageUrls: [row.imageUrl], storagePath: row.storagePath });
+      row.analysis = result.data;
+      Object.assign(row, buildBulkRow(result.data));
+      row.date   = result.data.receiptDate || "";
+      row.status = "review";
+    } catch (err) {
+      console.error("Bulk analyze:", err);
+      row.status = "error";
+    }
+  }
+  try { await refreshBulkDuplicates(); }
+  catch (err) { console.error("Bulk duplicate check:", err); showToast("登録済みの確認に失敗しました", "danger"); bulkRows.forEach(r => { if (r.data) { r.status = "review"; r.dupReason = "登録済みか確認できませんでした"; } }); }
+  bulkBusy = false;
+  renderBulkList();
+});
+
+document.getElementById("btn-bulk-save").addEventListener("click", async () => {
+  if (bulkBusy) return;
+  bulkBusy = true;
+  renderBulkList();
+  let saved = 0;
+  try {
+    await refreshBulkDuplicates();
+    for (const row of bulkRows.filter(r => r.status === "ok")) {
+      await db.collection("transactions").add({
+        userId:      currentUser.uid,
+        receiptDate: row.date,
+        ...row.data,
+        weather:     null,
+        receipt:     { imageUrl: row.imageUrl, storagePath: row.storagePath, ocrRawText: row.analysis.ocrRawText || null, confidence: row.analysis.confidence ?? null },
+        notes:       "",
+        isVerified:  true,
+        createdAt:   firebase.firestore.FieldValue.serverTimestamp(),
+        updatedAt:   firebase.firestore.FieldValue.serverTimestamp()
+      });
+      row.status = "saved";
+      saved++;
+    }
+    showToast(`${saved}件の取引を保存しました`, "success");
+  } catch (err) {
+    console.error("Bulk save:", err);
+    showToast(`保存に失敗しました（${saved}件は保存済み）: ` + err.message, "danger");
+  }
+  bulkBusy = false;
+  renderBulkList();
+});
+
+// 要確認のレシートを、下のレシート追加フォームに読み込んで手で直せるようにする
+function openBulkRow(i) {
+  const row = bulkRows[i];
+  clearForm();
+  applyAnalysisToForm(row.analysis);
+  if (row.date) document.getElementById("f-date").value = row.date;
+  receiptRemote[0] = { storagePath: row.storagePath };
+  const img = document.getElementById("preview-img-0");
+  const ph  = document.getElementById("upload-ph-0");
+  if (isPdfPath(row.storagePath)) {
+    ph.innerHTML = `<i class="fa-solid fa-file-pdf fa-2x text-danger d-block mb-1"></i><div class="small text-break">${esc(row.file.name)}</div>`;
+  } else {
+    img.src = row.imageUrl;
+    img.classList.remove("d-none");
+    ph.classList.add("d-none");
+  }
+  document.getElementById("btn-analyze").disabled = false;
+  row.status = "opened";
+  renderBulkList();
+  document.getElementById("receipt-form").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+// ============================================================
 // 取引一覧
 // ============================================================
 async function loadTransactions() {

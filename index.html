@@ -267,6 +267,13 @@
 
     <!-- ── ADD RECEIPT ── -->
     <section id="view-add-receipt" class="view">
+      <div class="card-stat mb-4">
+        <h6 class="fw-bold mb-2"><i class="fa-solid fa-layer-group me-2"></i>まとめて取り込み（出金がない日）</h6>
+        <div class="small text-muted mb-2">レシートの画像・PDFを複数選ぶと順に読み取ります。出金がなく内容に問題がないものは、一度に登録できます。</div>
+        <input type="file" class="form-control" id="bulk-input" accept="image/*,application/pdf,.pdf" multiple>
+        <div id="bulk-list"></div>
+        <div class="d-grid mt-3"><button type="button" class="btn btn-success d-none" id="btn-bulk-save"></button></div>
+      </div>
       <div class="row g-4">
         <div class="col-md-5">
           <div class="card-stat">
