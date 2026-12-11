@@ -86,6 +86,13 @@
     select.item-name-unread {
       background-color: #ffe0b2; border-color: #fb8c00; color: #bf360c; font-weight: 600;
     }
+    /* まとめて取り込み: レシート1枚を縦長のカードにして横に並べ、スライドして確認する */
+    #bulk-list {
+      display: flex; gap: 12px; align-items: flex-start;
+      overflow-x: auto; -webkit-overflow-scrolling: touch; scroll-snap-type: x proximity;
+    }
+    #bulk-list:not(:empty) { margin-top: 12px; padding-bottom: 8px; }
+    .bulk-card { flex: 0 0 min(280px, 85%); scroll-snap-align: start; background: #fff; }
     .badge-weather {
       display: inline-flex; align-items: center; gap: 4px;
       font-size: .78rem; padding: 2px 8px; border-radius: 12px;

@@ -1018,6 +1018,52 @@ async function refreshBulkDuplicates() {
   }
 }
 
+// 常に見せるのは総点数（合計数量）・客単価・信計売上・現金売上と、理論残高の照合結果。他は折りたたむ
+function renderBulkValues(row, i) {
+  const d = row.data, p = d.payment;
+  const money = v => v == null ? "--" : fmtCurrency(v);
+  const sum   = list => list.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+  const cell  = (name, value) => `<div class="d-flex justify-content-between border-bottom py-2"><span class="text-muted">${name}</span><span class="fw-bold">${value}</span></div>`;
+  const line = (name, value) => `<tr><td class="text-muted">${name}</td><td class="text-end">${value}</td></tr>`;
+
+  const cash = p.cashSales || 0;
+  let check;
+  if (p.cashBalance == null)        check = `<span class="text-warning-emphasis">理論残高⚠️ 読み取れません</span>`;
+  else if (cash === Number(p.cashBalance)) check = `<span class="text-success">理論残高✅</span>`;
+  else {
+    const diff = Number(p.cashBalance) - cash;
+    check = `<span class="text-danger">理論残高❌ ${fmtCurrency(p.cashBalance)}（現金売上との差 ${diff < 0 ? "-" : "+"}${fmtCurrency(Math.abs(diff))}）</span>`;
+  }
+
+  return `
+    <div class="mt-2">
+      ${cell("合計数量", p.totalQty.toLocaleString())}
+      ${cell("客単価",   money(p.customerUnitPrice))}
+      ${cell("信計売上", fmtCurrency(p.cumulativeSales || 0))}
+      ${cell("現金売上", fmtCurrency(cash))}
+    </div>
+    <div class="fw-bold mt-2 bulk-cash-check">${check}</div>
+    <details class="mt-1" ${row.open ? "open" : ""} ontoggle="bulkRows[${i}].open = this.open">
+      <summary class="small text-primary">他の項目を見る</summary>
+      <table class="table table-sm small mb-2">
+        ${line("ファイル",         `<span class="text-break">${esc(row.file.name)}</span>`)}
+        ${line("店舗",             esc(d.store.name || "--"))}
+        ${line("合計（税込み）",   fmtCurrency(p.total))}
+        ${line("値引き",           fmtCurrency(p.discount))}
+        ${line("値引き後の合計",   fmtCurrency(row.finalTotal))}
+        ${line("取引数",           p.txCount)}
+        ${line("合計（２）",       money(p.total2))}
+        ${line("合計（３）理論在高", money(p.cashBalance))}
+        ${line("入金",             fmtCurrency(sum(d.income)))}
+        ${line("出金",             fmtCurrency(sum(d.expenses)))}
+      </table>
+      <table class="table table-sm small mb-0">
+        <thead><tr><th>品名</th><th class="text-end">数量</th><th class="text-end">金額</th></tr></thead>
+        <tbody>${d.items.map(it => `<tr><td>${esc(it.name || "（読み取れません）")}</td><td class="text-end">${it.quantity}</td><td class="text-end">${fmtCurrency(it.subtotal)}</td></tr>`).join("")}</tbody>
+      </table>
+    </details>`;
+}
+
 function renderBulkList() {
   const list = document.getElementById("bulk-list");
   const label = {
@@ -1029,24 +1075,23 @@ function renderBulkList() {
     opened:    '<span class="badge bg-secondary">個別入力に移しました</span>',
     error:     '<span class="badge bg-danger">読み取り失敗</span>',
   };
-  list.innerHTML = bulkRows.length ? `
-    <div class="table-responsive mt-3">
-      <table class="table table-sm align-middle mb-0">
-        <thead><tr><th>ファイル</th><th style="min-width:150px">日付</th><th class="text-end">売上</th><th>状態</th><th></th></tr></thead>
-        <tbody>${bulkRows.map((row, i) => `
-          <tr data-bulk="${i}">
-            <td class="small text-break">${esc(row.file.name)}</td>
-            <td>${row.data ? `<input type="date" class="form-control form-control-sm bulk-date" value="${esc(row.date)}"
-                  ${bulkBusy || row.status === "saved" || row.status === "opened" ? "disabled" : ""} onchange="changeBulkDate(${i}, this.value)">` : "--"}</td>
-            <td class="text-end">${row.data ? fmtCurrency(row.finalTotal) : "--"}</td>
-            <td>${label[row.status]}
-              ${row.status === "review" ? `<div class="small text-danger">${esc([...row.reasons, row.dupReason].filter(Boolean).join("／"))}</div>` : ""}</td>
-            <td class="text-end">${row.status === "review" && !bulkBusy
-              ? `<button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" onclick="openBulkRow(${i})">個別に入力</button>` : ""}</td>
-          </tr>`).join("")}
-        </tbody>
-      </table>
-    </div>` : "";
+  // 再描画しても、横にスライドした位置は保つ
+  const scrollX = list.scrollLeft;
+  list.innerHTML = bulkRows.map((row, i) => `
+    <div class="bulk-card border rounded p-2" data-bulk="${i}">
+      <div class="d-flex align-items-center justify-content-between mb-2">
+        ${label[row.status]}
+        <span class="small text-muted">${i + 1} / ${bulkRows.length}</span>
+      </div>
+      ${row.data ? `<input type="date" class="form-control form-control-sm bulk-date" value="${esc(row.date)}"
+          ${bulkBusy || row.status === "saved" || row.status === "opened" ? "disabled" : ""} onchange="changeBulkDate(${i}, this.value)">`
+        : `<div class="small text-break">${esc(row.file.name)}</div>`}
+      ${row.status === "review" ? `<div class="small text-danger mt-1">${esc([...row.reasons, row.dupReason].filter(Boolean).join("／"))}</div>` : ""}
+      ${row.data ? renderBulkValues(row, i) : ""}
+      ${row.status === "review" && !bulkBusy
+        ? `<div class="d-grid mt-2"><button type="button" class="btn btn-sm btn-outline-secondary" onclick="openBulkRow(${i})">個別に入力</button></div>` : ""}
+    </div>`).join("");
+  list.scrollLeft = scrollX;
 
   const okCount = bulkRows.filter(r => r.status === "ok").length;
   const btn = document.getElementById("btn-bulk-save");
